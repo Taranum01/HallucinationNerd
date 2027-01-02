@@ -128,6 +128,9 @@ async def verify_document(
     Returns JSON with per-claim results.
     """
     from verify_hallucinations import llm_config_error, private_mode, offline_mode
+    if not isinstance(verification_mode, str):
+        # Direct (non-HTTP) callers leave the Form default in place.
+        verification_mode = "claim_support"
     if verification_mode not in {"claim_support", "citation_existence"}:
         raise HTTPException(status_code=400, detail="Unsupported verification_mode")
     existence_only = verification_mode == "citation_existence"
