@@ -25,7 +25,9 @@ _AY_PART = re.compile(
     r"\s*,?\s*((?:19|20)\d{2}[a-z]?)"
 )
 _AY_NARRATIVE = re.compile(
-    r"\b([A-Z][" + _AY_CHARS + r"]+(?:\s+et\s+al\.?)?)\s+\(((?:19|20)\d{2}[a-z]?)\)"
+    r"\b([A-Z][" + _AY_CHARS + r"]+"
+    r"(?:\s+et\s+al\.?|\s+(?:and|&)\s+[A-Z][" + _AY_CHARS + r"]+)?)"
+    r"\s+\(((?:19|20)\d{2}[a-z]?)\)"
 )
 # Words that look like surnames in "(Word, 2019)" but are not citations.
 _AY_STOPWORDS = {
@@ -57,7 +59,10 @@ def _author_year_refs(sentence: str) -> List[str]:
             if m:
                 _add(m.group(1), m.group(2))
     for m in _AY_NARRATIVE.finditer(sentence):
-        surname = m.group(1).replace(" et al.", "").replace(" et al", "")
+        # "Howard and Ruder (2018)" keys on the first author, like the
+        # parenthetical form; without this the match landed on "Ruder".
+        surname = re.split(r"\s+(?:and|&)\s+", m.group(1))[0]
+        surname = surname.replace(" et al.", "").replace(" et al", "")
         _add(surname, m.group(2))
     return keys
 
@@ -78,7 +83,7 @@ def extract_uncited_claims_from_text(text: str, max_claims: int = 25) -> List[di
     flooding results with every sentence of a long document.
     """
     ref_start = _find_references_start(text)
-    body = text[:ref_start] if ref_start else text
+    body = text[:ref_start]
 
     sentence_splitter = re.compile(r'(?<=[.!?])\s+(?=[A-Z])')
     sentences = sentence_splitter.split(body)
@@ -195,7 +200,7 @@ def extract_cited_claims_from_text(text: str, max_claims: int = 200) -> List[dic
     """
     # Find the main body (skip references section at the end)
     ref_start = _find_references_start(text)
-    body = text[:ref_start] if ref_start else text
+    body = text[:ref_start]
 
     # Reunite sentences fragmented across newlines. HTML extraction with
     # strip=True puts every text node on its own line, and PDF extraction wraps
@@ -252,22 +257,26 @@ def extract_cited_claims_from_text(text: str, max_claims: int = 200) -> List[dic
         # Parse citation numbers
         cited_refs = []
         for match in matches:
-            # Handle ranges like "1-3" -> [1,2,3]
-            if '-' in match:
-                parts = match.split('-')
-                try:
-                    start, end = int(parts[0].strip()), int(parts[1].strip())
-                    cited_refs.extend(range(start, end + 1))
-                except ValueError:
-                    pass
-            else:
-                # Handle comma-separated: "1, 2, 3"
-                for num in match.split(','):
-                    num = num.strip()
+            # Each comma-separated part is a number or a range, so mixed
+            # markers like "1, 3-5" keep every reference.
+            for part in match.split(','):
+                part = part.strip()
+                if '-' in part:
+                    bounds = part.split('-')
+                    if len(bounds) != 2:
+                        continue
+                    try:
+                        start, end = int(bounds[0].strip()), int(bounds[1].strip())
+                    except ValueError:
+                        continue
+                    # Cap at a plausible citation number, as below, and
+                    # never materialise the part of a range past the cap:
+                    # "[1-10000]" must not expand to ten thousand refs.
+                    cited_refs.extend(range(start, min(end, 300) + 1))
+                elif part.isdigit() and int(part) <= 300:
                     # Cap at a plausible citation number: brackets like
                     # "656 s [648, 661]" are statistics (IQRs), not citations.
-                    if num.isdigit() and int(num) <= 300:
-                        cited_refs.append(int(num))
+                    cited_refs.append(int(part))
 
         cited_refs.extend(ay_refs)
         if not cited_refs:
@@ -346,16 +355,21 @@ def _extract_clause_around_citation(text: str, cite_pattern) -> str:
 
 
 def _find_references_start(text: str) -> int:
-    """Find where the References/Bibliography section starts."""
-    patterns = [
-        r'\n\s*References?\s*\n',
-        r'\n\s*REFERENCES?\s*\n',
-        r'\n\s*Bibliography\s*\n',
-    ]
-    for p in patterns:
-        match = re.search(p, text)
-        if match:
-            return match.start()
+    """Find where the References/Bibliography section starts.
+
+    Same heading forms as citation_resolver._extract_reference_section:
+    an optional section number ("7. References") and trailing colon are
+    common in extracted PDFs, and the heading must be the whole line so
+    prose mentioning references never truncates the body.
+    """
+    match = re.search(
+        r'(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s+)?'
+        r'(?:references?|bibliography|works cited|literature cited|reference list)'
+        r'(?:\s+and\s+notes)?\s*[:.]?\s*\n',
+        text, re.IGNORECASE,
+    )
+    if match:
+        return match.start()
 
     # Fallback: find last occurrence of [1] at start of line (typical bib entry)
     matches = list(re.finditer(r'\n\s*\[1\]\s+[A-Z]', text))
