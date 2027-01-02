@@ -25,7 +25,9 @@ _AY_PART = re.compile(
     r"\s*,?\s*((?:19|20)\d{2}[a-z]?)"
 )
 _AY_NARRATIVE = re.compile(
-    r"\b([A-Z][" + _AY_CHARS + r"]+(?:\s+et\s+al\.?)?)\s+\(((?:19|20)\d{2}[a-z]?)\)"
+    r"\b([A-Z][" + _AY_CHARS + r"]+"
+    r"(?:\s+et\s+al\.?|\s+(?:and|&)\s+[A-Z][" + _AY_CHARS + r"]+)?)"
+    r"\s+\(((?:19|20)\d{2}[a-z]?)\)"
 )
 # Words that look like surnames in "(Word, 2019)" but are not citations.
 _AY_STOPWORDS = {
@@ -57,7 +59,10 @@ def _author_year_refs(sentence: str) -> List[str]:
             if m:
                 _add(m.group(1), m.group(2))
     for m in _AY_NARRATIVE.finditer(sentence):
-        surname = m.group(1).replace(" et al.", "").replace(" et al", "")
+        # "Howard and Ruder (2018)" keys on the first author, like the
+        # parenthetical form; without this the match landed on "Ruder".
+        surname = re.split(r"\s+(?:and|&)\s+", m.group(1))[0]
+        surname = surname.replace(" et al.", "").replace(" et al", "")
         _add(surname, m.group(2))
     return keys
 
